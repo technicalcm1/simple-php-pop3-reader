@@ -1,0 +1,14 @@
+{
+  "name": "technicalcm1/simple-php-pop3-reader",
+  "description": "A small, dependency-free PHP POP3 client.",
+  "type": "library",
+  "license": "MIT",
+  "require": {
+    "php": ">=8.1"
+  },
+  "autoload": {
+    "psr-4": {
+      "TechnicalCM1\\Pop3\\": "src/"
+    }
+  }
+}
