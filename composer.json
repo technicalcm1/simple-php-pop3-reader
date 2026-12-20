@@ -10,5 +10,10 @@
     "psr-4": {
       "TechnicalCM1\\Pop3\\": "src/"
     }
+  },
+  "scripts": {
+    "test": "@php tests/run.php",
+    "validate": "@composer validate --no-check-publish",
+    "lint": "@php -r '$files = array_merge(glob(\"src/*.php\"), glob(\"tests/*.php\")); foreach ($files as $file) { passthru(PHP_BINARY . \" -l \" . escapeshellarg($file), $status); if ($status !== 0) exit($status); }'"
   }
 }

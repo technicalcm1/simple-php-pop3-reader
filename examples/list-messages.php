@@ -16,6 +16,12 @@ try {
     $client->login((string) getenv('POP3_USERNAME'), (string) getenv('POP3_PASSWORD'));
     print_r($client->stat());
     print_r($client->list());
+    print_r($client->uidl());
+    print_r($client->capa());
+
+    if (count($client->list()) > 0) {
+        print_r($client->retrieveMessage(1));
+    }
 } finally {
     $client->quit();
 }

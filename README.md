@@ -40,7 +40,7 @@ try {
 }
 ```
 
-For plaintext or STARTTLS-capable servers, pass `false` for `$tls` and use the server's appropriate port. This client currently implements implicit TLS (usually port 995) and unencrypted TCP; it does not negotiate STARTTLS.
+For implicit TLS, use port 995 or another TLS-enabled port. For a plaintext connection that supports RFC 2595 STARTTLS, connect with `$tls = false` and call `$client->startTls()`.
 
 ## Supported commands
 
@@ -51,8 +51,44 @@ For plaintext or STARTTLS-capable servers, pass `false` for `$tls` and use the s
 - `DELE` message deletion (applied when the session ends with `QUIT`)
 - `RSET` undelete messages during the current session
 - `QUIT` clean disconnect
+- `UIDL` stable per-message identifiers
+- `TOP` message headers and selected body lines
+- `NOOP` keepalive
+- `CAPA` server capability discovery
+- `APOP` challenge-response authentication
+- `STLS` STARTTLS negotiation
+- Basic dependency-free MIME parsing
 
 The client validates successful `+OK` responses, handles POP3 multiline dot-stuffing, applies socket timeouts, and verifies TLS certificates.
+
+## UID synchronization
+
+UIDL values remain stable across sessions and are suitable for deciding which messages to download:
+
+```php
+$client->login($_ENV['POP3_USERNAME'], $_ENV['POP3_PASSWORD']);
+
+foreach ($client->uidl() as $message) {
+    if (!in_array($message['uid'], $knownUids, true)) {
+        $rawMessage = $client->retrieve($message['number']);
+    }
+}
+```
+
+## MIME messages
+
+Use `retrieveMessage()` to receive an immutable message view while keeping the core library dependency-free:
+
+```php
+$message = $client->retrieveMessage(1);
+
+echo $message->subject() ?? '(no subject)';
+echo $message->textBody;
+
+foreach ($message->attachments as $attachment) {
+    file_put_contents($attachment->filename, $attachment->content);
+}
+```
 
 ## Security
 

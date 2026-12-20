@@ -7,11 +7,12 @@
 
 ## Checks
 
-Install dependencies and verify the source parses cleanly:
+Install dependencies and verify the source and protocol behavior:
 
 ```bash
 composer validate
-php -l src/Pop3Client.php
+composer lint
+composer test
 ```
 
 Please keep the client dependency-free, add tests for protocol behavior, and never include real credentials in commits or examples.

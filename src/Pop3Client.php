@@ -16,6 +16,7 @@ final class Pop3Client
     private $socket = null;
 
     private bool $authenticated = false;
+    private string $greeting = '';
 
     public function __construct(
         private readonly string $host,
@@ -57,7 +58,7 @@ final class Pop3Client
 
         stream_set_timeout($socket, (int) $this->timeout, (int) (($this->timeout - (int) $this->timeout) * 1_000_000));
         $this->socket = $socket;
-        $this->expectOk($this->readLine(), 'server greeting');
+        $this->greeting = $this->expectOk($this->readLine(), 'server greeting');
 
         return $this;
     }
@@ -69,6 +70,54 @@ final class Pop3Client
         $this->command('PASS', [$password]);
         $this->authenticated = true;
 
+        return $this;
+    }
+
+    public function apop(string $username, string $password): self
+    {
+        $this->connect();
+
+        if (preg_match('/<[^>]+>/', $this->greeting, $match) !== 1) {
+            throw new Pop3Exception('Server greeting does not provide an APOP challenge.');
+        }
+
+        $this->command('APOP', [$username, md5($match[0] . $password)]);
+        $this->authenticated = true;
+
+        return $this;
+    }
+
+    public function startTls(): self
+    {
+        $this->connect();
+        $this->command('STLS');
+
+        if (!stream_socket_enable_crypto($this->socket, true, STREAM_CRYPTO_METHOD_TLS_CLIENT)) {
+            throw new Pop3Exception('Unable to negotiate STARTTLS.');
+        }
+
+        return $this;
+    }
+
+    public function capa(): array
+    {
+        $lines = $this->multilineCommand('CAPA');
+        $capabilities = [];
+
+        foreach ($lines as $line) {
+            $parts = preg_split('/\s+/', trim($line), 2);
+            if ($parts !== false && $parts !== []) {
+                $name = strtoupper($parts[0]);
+                $capabilities[$name] = isset($parts[1]) ? $parts[1] : true;
+            }
+        }
+
+        return $capabilities;
+    }
+
+    public function noop(): self
+    {
+        $this->command('NOOP');
         return $this;
     }
 
@@ -102,11 +151,68 @@ final class Pop3Client
 
     public function retrieve(int $messageNumber): string
     {
+        $this->ensurePositiveMessageNumber($messageNumber);
         return implode("\r\n", $this->multilineCommand('RETR', [(string) $messageNumber])) . "\r\n";
+    }
+
+    public function top(int $messageNumber, int $lineCount = 0): string
+    {
+        $this->ensurePositiveMessageNumber($messageNumber);
+        if ($lineCount < 0) {
+            throw new Pop3Exception('TOP line count cannot be negative.');
+        }
+
+        return implode("\r\n", $this->multilineCommand(
+            'TOP',
+            [(string) $messageNumber, (string) $lineCount],
+        )) . "\r\n";
+    }
+
+    public function retrieveMessage(int $messageNumber): Message
+    {
+        $uid = null;
+        try {
+            $uidValue = $this->uidl($messageNumber);
+            $uid = is_string($uidValue) ? $uidValue : null;
+        } catch (Pop3Exception) {
+            // UIDL is optional; retrieve can still return a complete Message.
+        }
+
+        return MimeParser::parse($this->retrieve($messageNumber), $messageNumber, $uid);
+    }
+
+    /**
+     * @return array<int,array{number:int,uid:string}>|string
+     */
+    public function uidl(?int $messageNumber = null): array|string
+    {
+        if ($messageNumber !== null) {
+            $this->ensurePositiveMessageNumber($messageNumber);
+            $line = $this->command('UIDL', [(string) $messageNumber]);
+            $parts = preg_split('/\s+/', trim($line));
+
+            if ($parts === false || count($parts) < 3 || !ctype_digit($parts[1]) || $parts[2] === '') {
+                throw new Pop3Exception('Invalid UIDL response: ' . $line);
+            }
+
+            return $parts[2];
+        }
+
+        $lines = $this->multilineCommand('UIDL');
+        $messages = [];
+
+        foreach ($lines as $line) {
+            if (preg_match('/^(\d+)\s+(\S+)$/', $line, $match) === 1) {
+                $messages[] = ['number' => (int) $match[1], 'uid' => $match[2]];
+            }
+        }
+
+        return $messages;
     }
 
     public function delete(int $messageNumber): self
     {
+        $this->ensurePositiveMessageNumber($messageNumber);
         $this->command('DELE', [(string) $messageNumber]);
         return $this;
     }
@@ -137,9 +243,24 @@ final class Pop3Client
         $this->quit();
     }
 
+    public function isAuthenticated(): bool
+    {
+        return $this->authenticated;
+    }
+
     private function command(string $command, array $arguments = []): string
     {
         $this->ensureConnected();
+        if (preg_match('/[\r\n]/', $command) === 1) {
+            throw new Pop3Exception('POP3 commands cannot contain line breaks.');
+        }
+
+        foreach ($arguments as $argument) {
+            if (preg_match('/[\r\n]/', $argument) === 1) {
+                throw new Pop3Exception('POP3 arguments cannot contain line breaks.');
+            }
+        }
+
         $line = trim($command . (count($arguments) > 0 ? ' ' . implode(' ', $arguments) : ''));
         $this->writeLine($line);
         return $this->expectOk($this->readLine(), $command);
@@ -179,20 +300,38 @@ final class Pop3Client
     private function writeLine(string $line): void
     {
         $this->ensureConnected();
-        if (fwrite($this->socket, $line . "\r\n") === false) {
-            throw new Pop3Exception('Unable to write to the POP3 server.');
+        $data = $line . "\r\n";
+        $written = 0;
+
+        while ($written < strlen($data)) {
+            $bytes = fwrite($this->socket, substr($data, $written));
+            if ($bytes === false || $bytes === 0) {
+                throw new Pop3Exception('Unable to write to the POP3 server.');
+            }
+            $written += $bytes;
         }
     }
 
     private function readLine(): string
     {
         $this->ensureConnected();
-        $line = fgets($this->socket);
+        $line = fgets($this->socket, 65_537);
         if ($line === false) {
             $meta = stream_get_meta_data($this->socket);
             throw new Pop3Exception($meta['timed_out'] ? 'POP3 server response timed out.' : 'Unable to read from the POP3 server.');
         }
 
+        if (strlen($line) >= 65_536 && !str_ends_with($line, "\n")) {
+            throw new Pop3Exception('POP3 server returned a line that exceeds the supported length.');
+        }
+
         return rtrim($line, "\r\n");
+    }
+
+    private function ensurePositiveMessageNumber(int $messageNumber): void
+    {
+        if ($messageNumber < 1) {
+            throw new Pop3Exception('POP3 message numbers start at 1.');
+        }
     }
 }
